@@ -1,0 +1,12 @@
+node_modules/
+dist/
+target/
+test-results/
+playwright-report/
+coverage/
+src-tauri/gen/
+.workbuddy/
+.superpowers/
+.DS_Store
+*.log
+*.tmp

@@ -1,0 +1,24 @@
+[package]
+name = "rypora-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "rypora_desktop_lib"
+path = "src/lib.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde.workspace = true
+serde_json.workspace = true
+rp-domain = { path = "../crates/rp-domain" }
+rp-file-service = { path = "../crates/rp-file-service" }
+rp-markdown = { path = "../crates/rp-markdown" }
+
+[dev-dependencies]
+tempfile.workspace = true

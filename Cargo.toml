@@ -1,0 +1,25 @@
+[workspace]
+members = [
+  "crates/rp-domain",
+  "crates/rp-file-service",
+  "crates/rp-markdown",
+  "src-tauri",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+comrak = "0.28"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
