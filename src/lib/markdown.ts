@@ -1,5 +1,5 @@
 import DOMPurify from 'dompurify';
-import { marked } from 'marked';
+import { Marked } from 'marked';
 
 export { extractHeadings } from './editor';
 export type { Heading } from './editor';
@@ -38,12 +38,51 @@ function nativeInvoke(): Promise<Invoke> {
   return invokePromise;
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+interface MathToken {
+  type: 'math';
+  raw: string;
+  text: string;
+  displayMode: boolean;
+}
+
+/** `$inline$` and `$$display$$` become KaTeX placeholders, same as the Rust renderer. */
+const mathExtension = {
+  name: 'math',
+  level: 'inline' as const,
+  start(src: string) {
+    return src.indexOf('$');
+  },
+  tokenizer(src: string): MathToken | undefined {
+    const display = /^\$\$([\s\S]+?)\$\$/.exec(src);
+    if (display) return { type: 'math', raw: display[0], text: display[1].trim(), displayMode: true };
+    const inline = /^\$(?!\s)((?:\\.|[^$\\])+?)(?<!\s)\$/.exec(src);
+    if (inline) return { type: 'math', raw: inline[0], text: inline[1], displayMode: false };
+    return undefined;
+  },
+  renderer(token: MathToken): string {
+    const tag = token.displayMode ? 'div' : 'span';
+    const style = token.displayMode ? 'display' : 'inline';
+    return `<${tag} data-math-style="${style}">${escapeHtml(token.text)}</${tag}>`;
+  }
+};
+
+const browserParser = new Marked({ gfm: true, breaks: false, async: false });
+browserParser.use({ extensions: [mathExtension] });
+
 /**
  * Browser-mode rendering: parse without resolving resources, then sanitize.
  * Relative image sources remain relative; rendering never performs network I/O.
  */
 export function renderMarkdown(source: string): string {
-  const parsed = marked.parse(source, { gfm: true, breaks: false, async: false }) as string;
+  const parsed = browserParser.parse(source) as string;
   return DOMPurify.sanitize(parsed, {
     USE_PROFILES: { html: true },
     FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'base', 'meta', 'link'],
@@ -63,18 +102,103 @@ export async function renderMarkdownAsync(source: string): Promise<string> {
   return invoke<string>('render_markdown', { markdown: source });
 }
 
+const INLINE_RENDER_LIMIT = 1_000_000;
+const RENDER_CHUNK = 1_048_576;
+
+interface RenderSummary {
+  token: string;
+  sectionCount: number;
+  headingCount: number;
+  htmlBytes: number;
+}
+
+/** Partial result delivered while a large document is still streaming back. */
+export interface RenderProgress extends RenderedDocument {
+  done: boolean;
+}
+
+export interface RenderOptions {
+  /** Path of an already-saved document; Rust reads it directly, no upload. */
+  path?: string | null;
+  onProgress?: (progress: RenderProgress) => void;
+}
+
 /**
  * Render a whole document once in Rust, returning virtualized HTML sections plus
  * every heading. The full buffer always comes back — nothing is capped by size;
  * the reader only materializes the sections near the viewport.
  *
+ * A saved document is rendered from its path so the text never crosses IPC.
+ * Unsaved documents above 1 M characters are streamed through a render session:
+ * the upload is chunked and the result is paged back, and each page is reported
+ * through `onProgress` so the reader can paint the first screen immediately.
+ *
  * Returns `null` in browser mode, where the caller should use
  * {@link renderMarkdown} plus {@link splitHtmlSections}.
  */
-export async function renderDocumentAsync(source: string): Promise<RenderedDocument | null> {
+export async function renderDocumentAsync(
+  source: string,
+  options: RenderOptions = {}
+): Promise<RenderedDocument | null> {
   if (!isNativeRuntime()) return null;
   const invoke = await nativeInvoke();
-  return invoke<RenderedDocument>('render_markdown_document', { markdown: source });
+
+  const collect = async (summary: RenderSummary): Promise<RenderedDocument> => {
+    const sections: DocumentSection[] = [];
+    const headings: RenderedHeading[] = [];
+    const report = (done: boolean) => {
+      options.onProgress?.({ sections: [...sections], headings: [...headings], html_bytes: summary.htmlBytes, done });
+    };
+    while (sections.length < summary.sectionCount) {
+      const page = await invoke<DocumentSection[]>('read_render_sections', {
+        token: summary.token,
+        offset: sections.length,
+        limit: 64
+      });
+      if (page.length === 0) break;
+      sections.push(...page);
+      report(false);
+    }
+    while (headings.length < summary.headingCount) {
+      const page = await invoke<RenderedHeading[]>('read_render_headings', {
+        token: summary.token,
+        offset: headings.length,
+        limit: 2_000
+      });
+      if (page.length === 0) break;
+      headings.push(...page);
+      report(false);
+    }
+    const result: RenderedDocument = { sections, headings, html_bytes: summary.htmlBytes };
+    report(true);
+    return result;
+  };
+
+  if (options.path) {
+    const summary = await invoke<RenderSummary>('render_document_path', { path: options.path });
+    try {
+      return await collect(summary);
+    } finally {
+      await invoke('end_render_session', { token: summary.token });
+    }
+  }
+
+  if (source.length <= INLINE_RENDER_LIMIT) {
+    return invoke<RenderedDocument>('render_markdown_document', { markdown: source });
+  }
+
+  const token = await invoke<string>('begin_render_session');
+  try {
+    for (let start = 0; start < source.length; start += RENDER_CHUNK) {
+      let end = Math.min(start + RENDER_CHUNK, source.length);
+      if (end < source.length && /[\uD800-\uDBFF]/.test(source[end - 1])) end -= 1;
+      await invoke('append_render_chunk', { token, content: source.slice(start, end) });
+    }
+    const summary = await invoke<RenderSummary>('finish_render_session', { token });
+    return await collect(summary);
+  } finally {
+    await invoke('end_render_session', { token });
+  }
 }
 
 const VOID_TAGS = new Set([

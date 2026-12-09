@@ -3,7 +3,6 @@
   const dispatch = createEventDispatcher<{
     new: void;
     open: void;
-    folder: void;
     recent: { path: string };
   }>();
   export let recents: string[] = [];
@@ -17,7 +16,6 @@
     <div class="welcome-actions">
       <button class="primary" onclick={() => dispatch('new')}>新建文档</button>
       <button onclick={() => dispatch('open')}>打开文件</button>
-      <button onclick={() => dispatch('folder')}>打开文件夹</button>
     </div>
     {#if recents.length > 0}
       <div class="recent-list">

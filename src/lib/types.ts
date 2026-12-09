@@ -17,13 +17,6 @@ export interface DocumentMetadata {
   lastModified: number | null;
 }
 
-export interface WorkspaceEntry {
-  name: string;
-  path: string;
-  type: 'file' | 'directory';
-  children?: WorkspaceEntry[];
-}
-
 export interface RecoverySnapshot {
   id: string;
   documentPath: string | null;
@@ -53,7 +46,6 @@ export interface FileAdapter {
   openPath(path: string): Promise<DocumentInfo | null>;
   saveFile(info: DocumentInfo | null, content: string): Promise<DocumentInfo>;
   saveAs(info: DocumentInfo | null, content: string): Promise<DocumentInfo | null>;
-  openWorkspace(): Promise<WorkspaceEntry[] | null>;
   metadata(path: string): Promise<DocumentMetadata | null>;
   listRecovery(): Promise<RecoverySnapshot[]>;
   saveRecovery(snapshot: RecoverySnapshot): Promise<void>;

@@ -14,14 +14,12 @@
     find: void;
     settings: void;
     about: void;
-    sidebar: void;
     outline: void;
   }>();
   export let mode: EditorMode = 'source';
   export let dirty = false;
   export let canUndo = false;
   export let canRedo = false;
-  export let sidebarVisible = true;
   export let outlineVisible = true;
 </script>
 
@@ -56,7 +54,6 @@
   </div>
   <div class="menu-group">
     <button aria-label="查找" title="查找 ⌘F" onclick={() => dispatch('find')}>查找</button>
-    <button aria-label="切换侧边栏" title="切换侧边栏 ⇧⌘L" aria-pressed={sidebarVisible} onclick={() => dispatch('sidebar')}>侧边栏</button>
     <button aria-label="切换大纲" title="切换大纲" aria-pressed={outlineVisible} onclick={() => dispatch('outline')}>大纲</button>
     <button aria-label="设置" title="设置" onclick={() => dispatch('settings')}>设置</button>
     <button aria-label="关于 Rypora" title="关于 Rypora" onclick={() => dispatch('about')}>关于</button>

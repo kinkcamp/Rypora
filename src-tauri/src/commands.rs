@@ -1,12 +1,13 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::render_sessions::{RenderStore, RenderSummary};
 use crate::transfers::{ReadBeginDto, ReadChunkDto, TransferStore};
-use rp_domain::{DocumentMetadata, DocumentSnapshot, RecoveryEntry, SaveResult, WorkspaceEntry};
+use rp_domain::{DocumentMetadata, DocumentSnapshot, RecoveryEntry, SaveResult};
 use rp_file_service::{
     atomic_write, delete_recovery as delete_recovery_file, document_metadata as read_metadata,
-    list_recovery as read_recoveries, list_workspace as read_workspace,
-    read_document as read_document_file, save_recovery as write_recovery, FileServiceError,
+    list_recovery as read_recoveries, read_document as read_document_file,
+    save_recovery as write_recovery, FileServiceError,
 };
 use tauri::{AppHandle, Manager};
 
@@ -36,11 +37,6 @@ pub fn write_document(path: String, content: String) -> Result<SaveResult, Strin
 #[tauri::command]
 pub fn document_metadata(path: String) -> Result<DocumentMetadata, String> {
     read_metadata(path).map_err(service_error)
-}
-
-#[tauri::command]
-pub fn list_workspace(path: String) -> Result<Vec<WorkspaceEntry>, String> {
-    read_workspace(path, 8).map_err(service_error)
 }
 
 #[tauri::command]
@@ -84,6 +80,61 @@ pub fn render_markdown(markdown: String) -> String {
 #[tauri::command]
 pub fn render_markdown_document(markdown: String) -> rp_domain::RenderedDocument {
     rp_markdown::render_document(&markdown)
+}
+
+#[tauri::command]
+pub fn render_document_path(
+    state: tauri::State<'_, RenderStore>,
+    path: String,
+) -> Result<RenderSummary, String> {
+    state.render_path(&path)
+}
+
+#[tauri::command]
+pub fn begin_render_session(state: tauri::State<'_, RenderStore>) -> String {
+    state.begin()
+}
+
+#[tauri::command]
+pub fn append_render_chunk(
+    state: tauri::State<'_, RenderStore>,
+    token: String,
+    content: String,
+) -> Result<(), String> {
+    state.append(&token, &content)
+}
+
+#[tauri::command]
+pub fn finish_render_session(
+    state: tauri::State<'_, RenderStore>,
+    token: String,
+) -> Result<RenderSummary, String> {
+    state.finish(&token)
+}
+
+#[tauri::command]
+pub fn read_render_sections(
+    state: tauri::State<'_, RenderStore>,
+    token: String,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<rp_domain::DocumentSection>, String> {
+    state.read_sections(&token, offset, limit)
+}
+
+#[tauri::command]
+pub fn read_render_headings(
+    state: tauri::State<'_, RenderStore>,
+    token: String,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<rp_domain::Heading>, String> {
+    state.read_headings(&token, offset, limit)
+}
+
+#[tauri::command]
+pub fn end_render_session(state: tauri::State<'_, RenderStore>, token: String) {
+    state.end(&token);
 }
 
 #[tauri::command]
@@ -141,7 +192,7 @@ pub fn abort_document_write(state: tauri::State<'_, TransferStore>, token: Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rp_domain::{NewlineStyle, WorkspaceEntryKind};
+    use rp_domain::NewlineStyle;
 
     fn snapshot() -> DocumentSnapshot {
         DocumentSnapshot {
@@ -166,18 +217,6 @@ mod tests {
         assert_eq!(value["has_bom"], false);
         assert_eq!(value["newline_style"], "lf");
         assert_eq!(value["metadata"]["modified_at_ms"], 1234);
-    }
-
-    #[test]
-    fn serializes_workspace_kind_as_frontend_type() {
-        let entry = WorkspaceEntry {
-            path: "/tmp/a.md".into(),
-            name: "a.md".into(),
-            kind: WorkspaceEntryKind::File,
-        };
-        let value = serde_json::to_value(entry).unwrap();
-        assert_eq!(value["kind"], "file");
-        assert_eq!(value["name"], "a.md");
     }
 
     #[test]

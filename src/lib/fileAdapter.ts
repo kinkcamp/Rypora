@@ -4,10 +4,9 @@ import type {
   FileAdapter,
   RecoverySnapshot,
   Settings,
-  WorkspaceEntry,
 } from './types';
 
-export type { DocumentInfo, DocumentMetadata, FileAdapter, RecoverySnapshot, Settings, WorkspaceEntry } from './types';
+export type { DocumentInfo, DocumentMetadata, FileAdapter, RecoverySnapshot, Settings } from './types';
 
 export const defaultSettings: Settings = {
   theme: 'system',
@@ -87,16 +86,11 @@ abstract class StoredPreferences {
   }
 }
 
-function pickBrowserFiles(directory = false): Promise<File[]> {
+function pickBrowserFiles(): Promise<File[]> {
   return new Promise((resolve, reject) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.multiple = directory;
-    if (directory) {
-      input.setAttribute('webkitdirectory', '');
-    } else {
-      input.accept = '.md,.markdown,.txt,text/markdown,text/plain';
-    }
+    input.accept = '.md,.markdown,.txt,text/markdown,text/plain';
 
     const finish = (files: File[]) => {
       input.removeEventListener('change', onChange);
@@ -191,37 +185,6 @@ function untitledDocument(): DocumentInfo {
   };
 }
 
-interface WorkspaceNode {
-  name: string;
-  path: string;
-  type: 'file' | 'directory';
-  children: Map<string, WorkspaceNode>;
-}
-
-function workspaceTree(files: File[]): WorkspaceEntry[] {
-  const root: WorkspaceNode = { name: '', path: '', type: 'directory', children: new Map() };
-  for (const file of files) {
-    const parts = ((file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name).split(/[\\/]/).filter(Boolean);
-    let parent = root;
-    parts.forEach((part, index) => {
-      const isFile = index === parts.length - 1;
-      let node = parent.children.get(part);
-      if (!node) {
-        node = { name: part, path: parts.slice(0, index + 1).join('/'), type: isFile ? 'file' : 'directory', children: new Map() };
-        parent.children.set(part, node);
-      }
-      parent = node;
-    });
-  }
-
-  const serialize = (node: WorkspaceNode): WorkspaceEntry[] => Array.from(node.children.values())
-    .sort((left, right) => left.type === right.type ? left.name.localeCompare(right.name) : left.type === 'directory' ? -1 : 1)
-    .map((entry) => entry.type === 'directory'
-      ? { name: entry.name, path: entry.path, type: 'directory', children: serialize(entry) }
-      : { name: entry.name, path: entry.path, type: 'file' });
-  return serialize(root);
-}
-
 export class BrowserFileAdapter extends StoredPreferences implements FileAdapter {
   readonly isNative = false;
   private readonly files = new Map<string, File>();
@@ -314,16 +277,6 @@ export class BrowserFileAdapter extends StoredPreferences implements FileAdapter
     return info;
   }
 
-  async openWorkspace(): Promise<WorkspaceEntry[] | null> {
-    const files = await pickBrowserFiles(true);
-    if (files.length === 0) return null;
-    for (const file of files) {
-      const path = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
-      this.files.set(path, file);
-    }
-    return workspaceTree(files);
-  }
-
   async metadata(path: string): Promise<DocumentMetadata | null> {
     const file = this.files.get(path);
     return file ? { path, size: file.size, lastModified: file.lastModified } : null;
@@ -380,12 +333,6 @@ export interface NativeSaveResultDto {
   path: string;
   bytes_written: number;
   metadata: NativeMetadataDto;
-}
-
-export interface NativeWorkspaceEntryDto {
-  path: string;
-  name: string;
-  kind: 'file' | 'directory';
 }
 
 export interface NativeRecoveryDto {
@@ -550,16 +497,6 @@ export class NativeFileAdapter extends StoredPreferences implements FileAdapter 
       size: result.metadata.size,
       lastModified: result.metadata.modified_at_ms,
     };
-  }
-
-  async openWorkspace(): Promise<WorkspaceEntry[] | null> {
-    const { open } = await import('@tauri-apps/plugin-dialog');
-    const selected = await open({ directory: true, multiple: false });
-    const path = Array.isArray(selected) ? selected[0] : selected;
-    if (!path) return null;
-    const { invoke } = await import('@tauri-apps/api/core');
-    const entries = await invoke<NativeWorkspaceEntryDto[]>('list_workspace', { path });
-    return entries.map((entry) => ({ name: entry.name, path: entry.path, type: entry.kind }));
   }
 
   async metadata(path: string): Promise<DocumentMetadata | null> {

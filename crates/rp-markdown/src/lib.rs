@@ -365,6 +365,9 @@ fn options() -> Options<'static> {
     options.extension.tasklist = true;
     options.extension.strikethrough = true;
     options.extension.autolink = true;
+    options.extension.footnotes = true;
+    options.extension.math_dollars = true;
+    options.extension.math_code = true;
     options.render.unsafe_ = false;
     options
 }

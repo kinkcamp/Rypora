@@ -1,4 +1,5 @@
 pub mod commands;
+mod render_sessions;
 mod transfers;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -42,13 +43,6 @@ fn build_menu(app: &tauri::App) -> tauri::Result<Menu<tauri::Wry>> {
             &MenuItem::with_id(app, "mode-source", "源码模式", true, None::<&str>)?,
             &MenuItem::with_id(app, "mode-read", "阅读模式", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(
-                app,
-                "toggle-sidebar",
-                "切换侧边栏",
-                true,
-                Some("CmdOrCtrl+Shift+L"),
-            )?,
             &MenuItem::with_id(app, "toggle-outline", "切换大纲", true, None::<&str>)?,
         ],
     )?;
@@ -82,6 +76,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(transfers::TransferStore::default())
+        .manage(render_sessions::RenderStore::default())
         .setup(|app| {
             let menu = build_menu(app)?;
             app.set_menu(menu)?;
@@ -99,13 +94,19 @@ pub fn run() {
             commands::read_document,
             commands::write_document,
             commands::document_metadata,
-            commands::list_workspace,
             commands::list_recovery,
             commands::save_recovery,
             commands::delete_recovery,
             commands::allow_close,
             commands::render_markdown,
             commands::render_markdown_document,
+            commands::render_document_path,
+            commands::begin_render_session,
+            commands::append_render_chunk,
+            commands::finish_render_session,
+            commands::read_render_sections,
+            commands::read_render_headings,
+            commands::end_render_session,
             commands::begin_document_read,
             commands::read_document_chunk,
             commands::end_document_read,

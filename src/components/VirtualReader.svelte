@@ -1,9 +1,13 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { afterUpdate, onMount, tick } from 'svelte';
+  import katex from 'katex';
+  import 'katex/dist/katex.min.css';
   import { locateHeadingSection, type DocumentSection } from '../lib/markdown';
 
   export let sections: DocumentSection[] = [];
   export let enabled = true;
+  /** Outline slugs in document order; used to give mounted headings anchor ids. */
+  export let headings: { slug: string }[] = [];
   /** Set while the reader is hidden so its links cannot take focus or clicks. */
   export let inert = false;
 
@@ -43,6 +47,44 @@
    */
   let jumping = false;
   let jumpToken = 0;
+  let resizeObserver: ResizeObserver | null = null;
+  let lastWidth = 0;
+  let lastHeight = 0;
+  let lastScrollTop = 0;
+  let wasEnabled = false;
+
+  /**
+   * Drop every measured height and re-estimate from the current density.
+   *
+   * A width change reflows every block, so measured heights are stale and the
+   * offset table points at the wrong place: the mounted window can end up above
+   * or below the viewport and the reader shows blank space until a scroll event
+   * happens to recompute the range.
+   */
+  function invalidateHeights() {
+    if (!viewport || heights.length === 0) return;
+    measured.fill(0);
+    reestimate();
+    rebuildOffsets();
+    updateRange();
+    scheduleMeasure();
+  }
+
+  onMount(() => {
+    lastWidth = viewport?.clientWidth ?? 0;
+    lastHeight = viewport?.clientHeight ?? 0;
+    resizeObserver = new ResizeObserver(() => {
+      if (!viewport) return;
+      const width = viewport.clientWidth;
+      const height = viewport.clientHeight;
+      if (width === lastWidth && height === lastHeight) return;
+      lastWidth = width;
+      lastHeight = height;
+      invalidateHeights();
+    });
+    if (viewport) resizeObserver.observe(viewport);
+    return () => resizeObserver?.disconnect();
+  });
 
   // Rebuild only when the section list identity changes; scrolling must stay cheap.
   //
@@ -74,13 +116,20 @@
   function rebuild(list: DocumentSection[]) {
     // A new section list invalidates every offset the jump loop is converging on.
     cancelJump();
+    // Streaming append (same first block, more sections) must not yank the reader
+    // back to the top while pages of a large document are still arriving.
+    const streamingAppend =
+      builtFor !== null &&
+      builtFor.length > 0 &&
+      list.length > builtFor.length &&
+      list[0]?.html === builtFor[0]?.html;
     builtFor = list;
     heights = list.map(estimate);
     measured = new Uint8Array(list.length);
     rebuildOffsets();
     start = 0;
     end = 0;
-    if (viewport) viewport.scrollTop = 0;
+    if (viewport && !streamingAppend) viewport.scrollTop = 0;
     updateRange();
   }
 
@@ -100,8 +149,11 @@
     if (!viewport || heights.length === 0) return;
     const top = viewport.scrollTop;
     const bottom = top + viewport.clientHeight;
-    const nextStart = Math.max(0, locate(Math.max(0, top - OVERSCAN_PX)));
-    const nextEnd = Math.min(heights.length, locate(bottom + OVERSCAN_PX) + 1);
+    // Fast scrolling outruns a fixed overscan; grow it with the last jump size.
+    const overscan = OVERSCAN_PX + Math.min(4_000, Math.abs(top - lastScrollTop) * 2);
+    lastScrollTop = top;
+    const nextStart = Math.max(0, locate(Math.max(0, top - overscan)));
+    const nextEnd = Math.min(heights.length, locate(bottom + overscan) + 1);
     if (nextStart !== start || nextEnd !== end) {
       start = nextStart;
       end = nextEnd;
@@ -110,6 +162,9 @@
   }
 
   function onScroll() {
+    // Update the mounted window synchronously so a fast flick never paints a
+    // frame without content; measuring stays batched to animation frames.
+    updateRange();
     if (scrollRaf) return;
     scrollRaf = requestAnimationFrame(() => {
       scrollRaf = 0;
@@ -308,12 +363,123 @@
     viewport?.scrollTo({ top: 0 });
   }
 
+  let enhanceRaf = 0;
+  let mermaidSeq = 0;
+  let mermaidModule: Promise<typeof import('mermaid')['default']> | null = null;
+
+  // Driven from `afterUpdate` rather than a `$:` block: the enhance pass touches
+  // `viewport` (scroll targets, replaced nodes), and a reactive statement that
+  // reads it and calls a function which may write it trips the loop guard.
+  afterUpdate(() => {
+    if (viewport && visible.length > 0) scheduleEnhance();
+    // Heights measured while hidden are zero-height reads; re-estimate on show.
+    if (enabled && !wasEnabled) invalidateHeights();
+    wasEnabled = enabled;
+  });
+
+  function scheduleEnhance() {
+    if (enhanceRaf) return;
+    enhanceRaf = requestAnimationFrame(() => {
+      enhanceRaf = 0;
+      void enhance();
+    });
+  }
+
+  function headingBase(sectionIndex: number): number {
+    let total = 0;
+    for (let index = 0; index < sectionIndex && index < sections.length; index += 1) {
+      total += sections[index].headings;
+    }
+    return total;
+  }
+
+  function enhanceHeadings(node: HTMLElement, base: number) {
+    node.querySelectorAll<HTMLElement>(HEADING_SELECTOR).forEach((heading, local) => {
+      const slug = headings[base + local]?.slug;
+      if (slug && heading.id !== slug) heading.id = slug;
+    });
+  }
+
+  function enhanceMath(node: HTMLElement) {
+    node.querySelectorAll<HTMLElement>('[data-math-style]').forEach((element) => {
+      if (element.dataset.ryporaEnhanced) return;
+      element.dataset.ryporaEnhanced = 'true';
+      const displayMode = element.getAttribute('data-math-style') === 'display';
+      try {
+        element.innerHTML = katex.renderToString(element.textContent ?? '', { displayMode, throwOnError: false });
+      } catch (error) {
+        element.classList.add('math-error');
+        element.title = error instanceof Error ? error.message : String(error);
+      }
+    });
+  }
+
+  async function enhanceMermaid(node: HTMLElement) {
+    const blocks = node.querySelectorAll<HTMLElement>('pre > code.language-mermaid');
+    for (const code of Array.from(blocks)) {
+      const pre = code.parentElement;
+      if (!pre || pre.dataset.ryporaEnhanced) continue;
+      pre.dataset.ryporaEnhanced = 'true';
+      const source = code.textContent ?? '';
+      try {
+        mermaidModule ??= import('mermaid').then((module) => module.default);
+        const mermaid = await mermaidModule;
+        mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' });
+        mermaidSeq += 1;
+        const { svg } = await mermaid.render(`rypora-mermaid-${mermaidSeq}`, source);
+        const wrapper = document.createElement('div');
+        wrapper.className = 'mermaid-rendered';
+        wrapper.innerHTML = svg;
+        pre.replaceWith(wrapper);
+      } catch (error) {
+        const note = document.createElement('p');
+        note.className = 'mermaid-error';
+        note.textContent = `图表渲染失败：${error instanceof Error ? error.message : String(error)}`;
+        pre.after(note);
+      }
+    }
+  }
+
+  function enhanceLinks(node: HTMLElement) {
+    node.querySelectorAll<HTMLAnchorElement>('a[href^="#"]').forEach((anchor) => {
+      if (anchor.dataset.ryporaLink) return;
+      anchor.dataset.ryporaLink = 'true';
+      anchor.addEventListener('click', (event) => {
+        event.preventDefault();
+        const raw = anchor.getAttribute('href')?.slice(1) ?? '';
+        let target = raw;
+        try {
+          target = decodeURIComponent(raw);
+        } catch {
+          // keep the raw fragment when it is not percent-encoded
+        }
+        const index = headings.findIndex((heading) => heading.slug === target);
+        if (index >= 0) void revealHeading(index);
+      });
+    });
+  }
+
+  async function enhance() {
+    if (!viewport) return;
+    const nodes = viewport.querySelectorAll<HTMLElement>('.v-section');
+    for (const [offset, node] of Array.from(nodes).entries()) {
+      const sectionIndex = start + offset;
+      enhanceHeadings(node, headingBase(sectionIndex));
+      enhanceMath(node);
+      enhanceLinks(node);
+      await enhanceMermaid(node);
+    }
+  }
+
   $: visible = sections.slice(start, end);
   $: topSpacer = offsets[start] ?? 0;
   $: bottomSpacer = (offsets[offsets.length - 1] ?? 0) - (offsets[end] ?? 0);
 </script>
 
 <section bind:this={viewport} class="preview-pane" on:scroll={onScroll} aria-label="Markdown 预览" {inert}>
+  {#if sections.length === 0}
+    <div class="reader-pending" role="status">正在渲染文档…</div>
+  {/if}
   <article class="markdown-body">
     <div class="v-spacer" style:height={`${topSpacer}px`} aria-hidden="true"></div>
     {#each visible as section, index (start + index)}

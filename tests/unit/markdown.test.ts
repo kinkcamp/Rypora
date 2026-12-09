@@ -165,3 +165,16 @@ describe('outline to section mapping', () => {
     expect(locateHeadingSection(sections, -1)).toBeNull();
   });
 });
+
+describe('browser math placeholders', () => {
+  it('turns inline and display math into KaTeX placeholders', () => {
+    const root = parse(renderMarkdown('行内 $E=mc^2$ 公式。\n\n$$\n\\int_0^1 x dx\n$$'));
+    expect(root.querySelector('[data-math-style="inline"]')?.textContent).toBe('E=mc^2');
+    expect(root.querySelector('[data-math-style="display"]')?.textContent).toContain('\\int_0^1');
+  });
+
+  it('does not treat currency-like text as math', () => {
+    const root = parse(renderMarkdown('价格 $5 和 $10'));
+    expect(root.querySelector('[data-math-style]')).toBeNull();
+  });
+});

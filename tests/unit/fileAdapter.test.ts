@@ -150,25 +150,6 @@ describe('browser file adapter', () => {
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:rypora-fallback');
   });
 
-  it('opens a directory tree through a webkitdirectory input', async () => {
-    const files = [
-      new File(['# Root'], 'root.md'),
-      new File(['# Nested'], 'a.md'),
-    ];
-    Object.defineProperty(files[0], 'webkitRelativePath', { value: 'workspace/root.md' });
-    Object.defineProperty(files[1], 'webkitRelativePath', { value: 'workspace/docs/a.md' });
-    selectFiles(files, (input) => expect(input.hasAttribute('webkitdirectory')).toBe(true));
-
-    const adapter = new BrowserFileAdapter();
-    const entries = await adapter.openWorkspace();
-    expect(entries).toHaveLength(1);
-    expect(entries?.[0]).toMatchObject({ name: 'workspace', type: 'directory' });
-    expect(entries?.[0].children?.map((entry) => entry.name)).toEqual(['docs', 'root.md']);
-    expect(entries?.[0].children?.[0].children?.[0].name).toBe('a.md');
-    const reopened = await adapter.openPath('workspace/root.md');
-    expect(reopened).toMatchObject({ path: 'workspace/root.md', content: '# Root' });
-  });
-
   it('persists recovery snapshots, recents, and settings in localStorage', async () => {
     const adapter = new BrowserFileAdapter();
     await adapter.saveRecovery({
@@ -247,20 +228,16 @@ describe('native file adapter DTO bridge', () => {
     expect(nativeMocks.invoke).toHaveBeenCalledWith('write_document', { path: '/tmp/笔记.md', content: '你好' });
   });
 
-  it('maps save-as, workspace, metadata, and recovery commands', async () => {
+  it('maps save-as, metadata, and recovery commands', async () => {
     const adapter = new NativeFileAdapter();
     nativeMocks.save.mockResolvedValue('/tmp/new.md');
     nativeMocks.invoke
       .mockResolvedValueOnce({ path: '/tmp/new.md', bytes_written: 3, metadata: { ...metadataDto, path: '/tmp/new.md' } })
-      .mockResolvedValueOnce([{ path: '/tmp/new.md', name: 'new.md', kind: 'file' }])
       .mockResolvedValueOnce(metadataDto)
       .mockResolvedValueOnce([{ key: 'draft', snapshot: documentDto }])
       .mockResolvedValueOnce(undefined);
 
     expect(await adapter.saveAs(info(), 'new')).toMatchObject({ path: '/tmp/new.md' });
-    nativeMocks.open.mockResolvedValue('/tmp');
-    expect(await adapter.openWorkspace()).toEqual([{ path: '/tmp/new.md', name: 'new.md', type: 'file' }]);
-    expect(nativeMocks.invoke).toHaveBeenCalledWith('list_workspace', { path: '/tmp' });
     expect(await adapter.metadata('/tmp/笔记.md')).toMatchObject({ path: '/tmp/笔记.md', size: 6, lastModified: 123 });
     expect(await adapter.listRecovery()).toMatchObject([{ id: 'draft', content: '你好' }]);
 

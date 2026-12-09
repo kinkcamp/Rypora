@@ -6,6 +6,7 @@ playwright-report/
 coverage/
 src-tauri/gen/
 .workbuddy/
+.qoder/
 .superpowers/
 .DS_Store
 *.log

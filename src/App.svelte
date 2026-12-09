@@ -2,8 +2,7 @@
   import { afterUpdate, onMount } from 'svelte';
   import Toolbar from './components/Toolbar.svelte';
   import Welcome from './components/Welcome.svelte';
-  import Sidebar from './components/Sidebar.svelte';
-  import Outline from './components/Outline.svelte';
+    import Outline from './components/Outline.svelte';
   import EditorPane from './components/EditorPane.svelte';
   import FindBar from './components/FindBar.svelte';
   import SettingsDialog from './components/SettingsDialog.svelte';
@@ -27,7 +26,7 @@
   } from './lib/editor';
   import { renderDocumentAsync, renderMarkdown, splitHtmlSections, type DocumentSection } from './lib/markdown';
   import { createFileAdapter } from './lib/fileAdapter';
-  import type { DocumentInfo, DocumentMetadata, EditorMode, RecoverySnapshot, Settings, Theme, WorkspaceEntry } from './lib/types';
+  import type { DocumentInfo, DocumentMetadata, EditorMode, RecoverySnapshot, Settings, Theme } from './lib/types';
 
   /**
    * Shape shared by the two heading sources: the native renderer (level/text/
@@ -65,10 +64,6 @@
   let headings = extractHeadings('');
   let stats = documentStats('');
   let recents: string[] = loadRecents();
-  let workspace: WorkspaceEntry[] = [];
-  let flatWorkspace: WorkspaceEntry[] = [];
-  let workspaceName = '工作区';
-  let sidebarVisible = true;
   let outlineVisible = true;
   let settingsOpen = false;
   let aboutOpen = false;
@@ -190,15 +185,35 @@
     renderState.revision = revision;
 
     // Desktop: one Rust parse produces both the virtualized sections and the
-    // complete heading list. Nothing is capped by document size.
-    const rendered = await renderDocumentAsync(content);
-    if (token !== renderToken) return;
-
-    if (rendered) {
-      sections = rendered.sections;
-      applyHeadings(rendered.headings);
-      settleFirstRender();
-      return;
+    // complete heading list. A saved document is rendered from its path (no
+    // upload), and pages are painted as they arrive so the first screen shows
+    // immediately instead of after the whole document.
+    const savedPath =
+      editor.document?.path && editor.revision === editor.savedRevision
+        ? editor.document.path
+        : null;
+    try {
+      const rendered = await renderDocumentAsync(content, {
+        path: savedPath,
+        onProgress: (progress) => {
+          if (token !== renderToken) return;
+          sections = progress.sections;
+          if (progress.headings.length > 0) applyHeadings(progress.headings);
+          settleFirstRender();
+        }
+      });
+      if (token !== renderToken) return;
+      if (rendered) {
+        sections = rendered.sections;
+        applyHeadings(rendered.headings);
+        settleFirstRender();
+        return;
+      }
+    } catch (error) {
+      // A failed native render must never leave the reader blank: fall back to
+      // the browser renderer and report why.
+      if (token !== renderToken) return;
+      showToast(`原生渲染失败，已改用浏览器渲染：${errorMessage(error)}`, true);
     }
 
     // Browser fallback shares the same section split so the reader behaves
@@ -257,7 +272,6 @@
   $: documentName = editor.document?.name ?? '未命名文档';
   $: documentPath = editor.document?.path ?? null;
   $: sourceReady = sourceWarmed || editor.content.length <= SOURCE_WARM_LIMIT;
-  $: layoutSidebar = sidebarVisible && mode !== 'read';
   $: layoutOutline = outlineVisible;
 
   function loadSettings(): Settings {
@@ -436,28 +450,6 @@
     return new Promise<void>((resolve) => {
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
     });
-  }
-
-  async function openWorkspace() {
-    try {
-      const entries = await adapter.openWorkspace();
-      if (!entries) return;
-      workspace = entries;
-      flatWorkspace = flattenWorkspace(entries);
-      workspaceName = flatWorkspace[0]?.path.split('/').slice(-2, -1)[0] || '工作区';
-      sidebarVisible = true;
-    } catch (error) {
-      showToast(`打开文件夹失败：${errorMessage(error)}`, true);
-    }
-  }
-
-  function flattenWorkspace(entries: WorkspaceEntry[]): WorkspaceEntry[] {
-    return entries.flatMap((entry) => [entry, ...(entry.children ? flattenWorkspace(entry.children) : [])]);
-  }
-
-  async function refreshWorkspace() {
-    if (!workspace.length) return;
-    await openWorkspace();
   }
 
   async function saveDocument(saveAs = false) {
@@ -813,7 +805,6 @@
       case 'find': openFind(); break;
       case 'mode-source': setMode('source'); break;
       case 'mode-read': setMode('read'); break;
-      case 'toggle-sidebar': sidebarVisible = !sidebarVisible; break;
       case 'toggle-outline': outlineVisible = !outlineVisible; break;
       case 'about': aboutOpen = true; break;
       case 'quit': void handleNativeClose(); break;
@@ -889,7 +880,6 @@
     dirty={isDirty()}
     canUndo={canUndoState}
     canRedo={canRedoState}
-    {sidebarVisible}
     {outlineVisible}
     on:new={newDocument}
     on:open={() => void openFile()}
@@ -902,16 +892,14 @@
     on:find={openFind}
     on:settings={() => { settingsOpen = true; }}
     on:about={() => { aboutOpen = true; }}
-    on:sidebar={() => { sidebarVisible = !sidebarVisible; }}
     on:outline={() => { outlineVisible = !outlineVisible; }}
   />
 
   {#if hasDocument}
-    <div class="main-layout" class:no-sidebar={!layoutSidebar} class:no-outline={!layoutOutline}>
+    <div class="main-layout" class:no-outline={!layoutOutline}>
       {#if pendingRecovery}
         <RecoveryBanner documentName={pendingRecovery.documentName} savedAt={pendingRecovery.savedAt} on:restore={() => void restoreRecovery()} on:discard={() => void discardRecovery()} />
       {/if}
-      <Sidebar entries={flatWorkspace} currentPath={documentPath} {workspaceName} hidden={!layoutSidebar} on:open={(event) => void openPath(event.detail.path)} on:folder={() => void openWorkspace()} on:refresh={() => void refreshWorkspace()} />
       <main class="center-pane">
         {#if findOpen}
           <FindBar {query} {replacement} matchCount={matches.length} {currentMatch}
@@ -927,7 +915,7 @@
             <button onclick={keepExternal}>保留当前内容</button>
           </div>
         {/if}
-        <EditorPane bind:this={editorPane} content={editor.content} {sections} {mode} {sourceReady} fontSize={settings.fontSize} lineHeight={settings.lineHeight} spellCheck={settings.spellCheck} wordWrap={settings.wordWrap}
+        <EditorPane bind:this={editorPane} content={editor.content} {sections} {headings} {mode} {sourceReady} fontSize={settings.fontSize} lineHeight={settings.lineHeight} spellCheck={settings.spellCheck} wordWrap={settings.wordWrap}
           on:input={(event) => updateContent(event.detail.value, event.detail.start, event.detail.end)}
           on:select={(event) => updateSelection(event.detail.start, event.detail.end)}
           on:cursor={(event) => updateCursor(event.detail.line, event.detail.column)}
@@ -939,11 +927,11 @@
       {/if}
     </div>
   {:else}
-    <div class="main-layout">
+    <div class="main-layout" class:no-outline={true}>
       {#if pendingRecovery}
         <RecoveryBanner documentName={pendingRecovery.documentName} savedAt={pendingRecovery.savedAt} on:restore={() => void restoreRecovery()} on:discard={() => void discardRecovery()} />
       {/if}
-      <Welcome {recents} on:new={newDocument} on:open={() => void openFile()} on:folder={() => void openWorkspace()} on:recent={(event) => void openPath(event.detail.path)} />
+      <Welcome {recents} on:new={newDocument} on:open={() => void openFile()} on:recent={(event) => void openPath(event.detail.path)} />
     </div>
   {/if}
 

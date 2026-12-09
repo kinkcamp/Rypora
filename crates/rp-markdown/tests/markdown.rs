@@ -313,3 +313,37 @@ fn sections_count_nested_headings_like_the_outline_does() {
     assert_eq!(document.headings.len(), 4);
     assert_eq!(counted, document.headings.len());
 }
+
+#[test]
+fn render_markdown_supports_math_footnotes_and_heading_anchors() {
+    let markdown = concat!(
+        "# 标题一\n\n",
+        "行内公式 $E=mc^2$。\n\n",
+        "$$\n\\int_0^1 x\\,dx\n$$\n\n",
+        "脚注引用[^注]\n\n",
+        "[^注]: 脚注内容\n\n",
+        "[跳转到标题](#标题一)\n",
+    );
+
+    let html = render_markdown(markdown);
+
+    assert!(
+        html.contains("data-math-style=\"inline\""),
+        "inline math missing: {html}"
+    );
+    assert!(
+        html.contains("data-math-style=\"display\""),
+        "display math missing: {html}"
+    );
+    assert!(html.contains("footnote"), "footnote markup missing: {html}");
+    assert!(html.contains("脚注内容"), "footnote text missing: {html}");
+    // comrak percent-encodes in-document targets; the reader decodes them back to slugs.
+    assert!(
+        html.contains("跳转到标题"),
+        "in-document link text missing: {html}"
+    );
+    assert!(
+        html.contains("href=\"#"),
+        "in-document link target missing: {html}"
+    );
+}

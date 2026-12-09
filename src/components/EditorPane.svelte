@@ -14,6 +14,8 @@
   export let content = '';
   /** Rendered document sections; the reader virtualizes them on its own. */
   export let sections: DocumentSection[] = [];
+  /** Outline slugs forwarded to the reader so mounted headings get anchor ids. */
+  export let headings: { slug: string }[] = [];
   export let mode: EditorMode = 'source';
   /** Kept for layout parity with the reader; CodeMirror handles its own layout. */
   export let sourceReady = true;
@@ -93,5 +95,5 @@
       on:history={(event) => dispatch('history', event.detail)}
     />
   </section>
-  <VirtualReader bind:this={reader} {sections} enabled={mode === 'read'} inert={mode === 'source'} />
+  <VirtualReader bind:this={reader} {sections} {headings} enabled={mode === 'read'} inert={mode === 'source'} />
 </div>

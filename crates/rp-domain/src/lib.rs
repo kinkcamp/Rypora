@@ -50,22 +50,6 @@ pub struct SaveResult {
     pub metadata: DocumentMetadata,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkspaceEntryKind {
-    File,
-    Directory,
-}
-
-/// A Markdown file or a visible directory in a workspace listing.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub struct WorkspaceEntry {
-    pub path: String,
-    pub name: String,
-    pub kind: WorkspaceEntryKind,
-}
-
 /// A recovery record and the user-provided key used to address it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
