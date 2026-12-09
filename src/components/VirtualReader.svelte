@@ -83,7 +83,10 @@
       invalidateHeights();
     });
     if (viewport) resizeObserver.observe(viewport);
-    return () => resizeObserver?.disconnect();
+    return () => {
+      resizeObserver?.disconnect();
+      if (enhanceTimer) clearTimeout(enhanceTimer);
+    };
   });
 
   // Rebuild only when the section list identity changes; scrolling must stay cheap.
@@ -151,7 +154,6 @@
     const bottom = top + viewport.clientHeight;
     // Fast scrolling outruns a fixed overscan; grow it with the last jump size.
     const overscan = OVERSCAN_PX + Math.min(4_000, Math.abs(top - lastScrollTop) * 2);
-    lastScrollTop = top;
     const nextStart = Math.max(0, locate(Math.max(0, top - overscan)));
     const nextEnd = Math.min(heights.length, locate(bottom + overscan) + 1);
     if (nextStart !== start || nextEnd !== end) {
@@ -165,10 +167,17 @@
     // Update the mounted window synchronously so a fast flick never paints a
     // frame without content; measuring stays batched to animation frames.
     updateRange();
+    // Scrolling postpones the KaTeX/Mermaid pass until the reader is still.
+    lastScrollAt = performance.now();
+    scheduleEnhance();
     if (scrollRaf) return;
     scrollRaf = requestAnimationFrame(() => {
       scrollRaf = 0;
       updateRange();
+      // Only the frame pass advances the baseline. Advancing it inside
+      // `updateRange` made this second pass see a zero delta and collapse the
+      // overscan the synchronous pass had just widened for the fast jump.
+      lastScrollTop = viewport?.scrollTop ?? 0;
     });
   }
 
@@ -363,9 +372,24 @@
     viewport?.scrollTo({ top: 0 });
   }
 
-  let enhanceRaf = 0;
+  /**
+   * KaTeX and Mermaid cost tens of milliseconds per section, so they stay off
+   * the scroll path and run only once the reader has been still for a moment.
+   * Running them inline left the compositor ahead of the main thread, which
+   * painted blank space until the pass caught up.
+   */
+  const ENHANCE_IDLE_MS = 160;
+  let enhanceTimer: ReturnType<typeof setTimeout> | null = null;
+  let enhancing = false;
+  let enhanceAgain = false;
+  let lastScrollAt = 0;
   let mermaidSeq = 0;
   let mermaidModule: Promise<typeof import('mermaid')['default']> | null = null;
+
+  /** True while the reader is still being scrolled; enhancement must yield. */
+  function scrolling(): boolean {
+    return performance.now() - lastScrollAt < ENHANCE_IDLE_MS;
+  }
 
   // Driven from `afterUpdate` rather than a `$:` block: the enhance pass touches
   // `viewport` (scroll targets, replaced nodes), and a reactive statement that
@@ -378,11 +402,38 @@
   });
 
   function scheduleEnhance() {
-    if (enhanceRaf) return;
-    enhanceRaf = requestAnimationFrame(() => {
-      enhanceRaf = 0;
-      void enhance();
+    if (enhanceTimer) clearTimeout(enhanceTimer);
+    enhanceTimer = setTimeout(() => {
+      enhanceTimer = null;
+      void runEnhance();
+    }, ENHANCE_IDLE_MS);
+  }
+
+  async function runEnhance() {
+    // One pass at a time: `enhance` awaits Mermaid, so without this guard a burst
+    // of updates stacked several concurrent passes over the same nodes.
+    if (enhancing) {
+      enhanceAgain = true;
+      return;
+    }
+    enhancing = true;
+    try {
+      do {
+        enhanceAgain = false;
+        if (await enhance()) scheduleMeasure();
+      } while (enhanceAgain);
+    } finally {
+      enhancing = false;
+    }
+  }
+
+  function mermaidApi(): Promise<typeof import('mermaid')['default']> {
+    mermaidModule ??= import('mermaid').then((module) => {
+      const mermaid = module.default;
+      mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' });
+      return mermaid;
     });
+    return mermaidModule;
   }
 
   function headingBase(sectionIndex: number): number {
@@ -400,10 +451,12 @@
     });
   }
 
-  function enhanceMath(node: HTMLElement) {
+  function enhanceMath(node: HTMLElement): boolean {
+    let changed = false;
     node.querySelectorAll<HTMLElement>('[data-math-style]').forEach((element) => {
       if (element.dataset.ryporaEnhanced) return;
       element.dataset.ryporaEnhanced = 'true';
+      changed = true;
       const displayMode = element.getAttribute('data-math-style') === 'display';
       try {
         element.innerHTML = katex.renderToString(element.textContent ?? '', { displayMode, throwOnError: false });
@@ -412,32 +465,38 @@
         element.title = error instanceof Error ? error.message : String(error);
       }
     });
+    return changed;
   }
 
-  async function enhanceMermaid(node: HTMLElement) {
+  async function enhanceMermaid(node: HTMLElement): Promise<boolean> {
+    let changed = false;
     const blocks = node.querySelectorAll<HTMLElement>('pre > code.language-mermaid');
     for (const code of Array.from(blocks)) {
+      // A pass that started while the reader was still must yield as soon as
+      // scrolling resumes; the next idle pass picks up what is left.
+      if (scrolling()) break;
       const pre = code.parentElement;
       if (!pre || pre.dataset.ryporaEnhanced) continue;
       pre.dataset.ryporaEnhanced = 'true';
       const source = code.textContent ?? '';
       try {
-        mermaidModule ??= import('mermaid').then((module) => module.default);
-        const mermaid = await mermaidModule;
-        mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' });
+        const mermaid = await mermaidApi();
         mermaidSeq += 1;
         const { svg } = await mermaid.render(`rypora-mermaid-${mermaidSeq}`, source);
         const wrapper = document.createElement('div');
         wrapper.className = 'mermaid-rendered';
         wrapper.innerHTML = svg;
         pre.replaceWith(wrapper);
+        changed = true;
       } catch (error) {
         const note = document.createElement('p');
         note.className = 'mermaid-error';
         note.textContent = `图表渲染失败：${error instanceof Error ? error.message : String(error)}`;
         pre.after(note);
+        changed = true;
       }
     }
+    return changed;
   }
 
   function enhanceLinks(node: HTMLElement) {
@@ -459,16 +518,20 @@
     });
   }
 
-  async function enhance() {
-    if (!viewport) return;
+  /** True when the pass changed layout, so the measured heights are stale. */
+  async function enhance(): Promise<boolean> {
+    if (!viewport) return false;
+    let changed = false;
     const nodes = viewport.querySelectorAll<HTMLElement>('.v-section');
     for (const [offset, node] of Array.from(nodes).entries()) {
+      if (scrolling()) break;
       const sectionIndex = start + offset;
       enhanceHeadings(node, headingBase(sectionIndex));
-      enhanceMath(node);
+      changed = enhanceMath(node) || changed;
       enhanceLinks(node);
-      await enhanceMermaid(node);
+      changed = (await enhanceMermaid(node)) || changed;
     }
+    return changed;
   }
 
   $: visible = sections.slice(start, end);

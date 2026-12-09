@@ -100,3 +100,110 @@ test('re-covers the viewport after the window is resized', async ({ page }) => {
   expect(afterScroll.coveredBottom).toBe(true);
   expect(afterScroll.gap).toBeLessThan(4);
 });
+
+test('keeps the widened overscan through the animation-frame pass', async ({ page }) => {
+  await page.getByRole('button', { name: '新建文档', exact: true }).click();
+  // Long unwrapped code lines make each section short (~90 px), so one jump
+  // crosses many sections and the overscan width becomes observable.
+  await page.evaluate(() => {
+    const parts: string[] = [];
+    for (let index = 0; index < 900; index += 1) {
+      parts.push('```txt\n' + 'x'.repeat(8300) + '\n```');
+    }
+    const host = document.querySelector('.codemirror-host') as unknown as {
+      __cmView?: { state: { doc: { length: number } }; dispatch: (spec: Record<string, unknown>) => void };
+    };
+    const view = host.__cmView!;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: parts.join('\n\n') } });
+  });
+  await page.getByRole('button', { name: '阅读', exact: true }).click();
+  await page.waitForSelector('.v-section', { timeout: 60_000 });
+  await page.waitForTimeout(1500);
+
+  const result = await page.evaluate(async () => {
+    const pane = document.querySelector('.preview-pane')!;
+    pane.scrollTop += 3000;
+    pane.dispatchEvent(new Event('scroll'));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    const mountedSync = document.querySelectorAll('.v-section').length;
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+    const mountedFrame = document.querySelectorAll('.v-section').length;
+    return { mountedSync, mountedFrame };
+  });
+  // The frame pass recomputes the range; it must not shrink the window the
+  // synchronous pass widened for the fast jump.
+  expect(result.mountedFrame).toBeGreaterThanOrEqual(result.mountedSync);
+});
+
+test('keeps Mermaid rendering off the scroll path', async ({ page }) => {
+  await page.getByRole('button', { name: '新建文档', exact: true }).click();
+  await page.evaluate(() => {
+    const parts: string[] = [];
+    for (let index = 0; index < 200; index += 1) {
+      parts.push(
+        `## 图表 ${index}\n\n\`\`\`mermaid\ngraph TD\n  A${index}[开始] --> B${index}[处理]\n  B${index} --> C${index}[结束]\n\`\`\`\n\n${Array.from({ length: 10 }, (_, k) => `段落 ${index}-${k} 内容。`).join('\n\n')}\n`
+      );
+    }
+    const host = document.querySelector('.codemirror-host') as unknown as {
+      __cmView?: { state: { doc: { length: number } }; dispatch: (spec: Record<string, unknown>) => void };
+    };
+    const view = host.__cmView!;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: parts.join('\n') } });
+  });
+  await page.getByRole('button', { name: '阅读', exact: true }).click();
+  await page.waitForSelector('.v-section', { timeout: 60_000 });
+  // Let the first idle pass finish so nothing is still in flight when the
+  // burst starts; a render already underway cannot be cancelled.
+  await page.waitForSelector('.mermaid-rendered', { timeout: 30_000 });
+  await page.waitForFunction(() => {
+    const pane = document.querySelector('.preview-pane')!;
+    const count = pane.querySelectorAll('.mermaid-rendered').length;
+    const state = window as unknown as { __stableCount?: number; __stableSince?: number };
+    if (state.__stableCount !== count) {
+      state.__stableCount = count;
+      state.__stableSince = performance.now();
+      return false;
+    }
+    return performance.now() - (state.__stableSince ?? 0) > 400;
+  }, { timeout: 30_000 });
+
+  const baseline = await page.evaluate(() => {
+    const pane = document.querySelector('.preview-pane')!;
+    const counter = { added: 0 };
+    (window as unknown as { __mermaidAdded: { added: number } }).__mermaidAdded = counter;
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of Array.from(record.addedNodes)) {
+          if (node instanceof HTMLElement && node.classList.contains('mermaid-rendered')) counter.added += 1;
+        }
+      }
+    }).observe(pane, { childList: true, subtree: true });
+    return document.querySelectorAll('.mermaid-rendered').length;
+  });
+  const box = (await page.locator('.preview-pane').boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  // Fire wheel events back to back over CDP so they arrive faster than the
+  // idle window, the way a continuous trackpad flick does.
+  const cdp = await page.context().newCDPSession(page);
+  for (let step = 0; step < 30; step += 1) {
+    await cdp.send('Input.dispatchMouseEvent', {
+      type: 'mouseWheel',
+      x: box.x + box.width / 2,
+      y: box.y + box.height / 2,
+      deltaX: 0,
+      deltaY: 2500
+    });
+  }
+  const during = await page.evaluate(
+    () => (window as unknown as { __mermaidAdded: { added: number } }).__mermaidAdded.added
+  );
+  // A Mermaid render costs tens of milliseconds; none may run mid-scroll.
+  expect(during).toBe(0);
+  expect(baseline).toBeGreaterThan(0);
+
+  await page.waitForTimeout(600);
+  const settled = await page.evaluate(() => document.querySelectorAll('.mermaid-rendered').length);
+  expect(settled).toBeGreaterThan(0);
+});

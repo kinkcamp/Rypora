@@ -67,4 +67,38 @@ describe('reader enhancements', () => {
     expect(container.textContent).toContain('bad diagram');
     expect(container.querySelector('code.language-mermaid')).not.toBeNull();
   });
+
+  it('defers mermaid rendering while the reader is being scrolled', async () => {
+    const { container } = render(VirtualReader, {
+      props: {
+        sections: [{ html: '<pre><code class="language-mermaid">graph TD; A-->B;</code></pre>', headings: 0 }],
+        headings: [],
+        enabled: true
+      }
+    });
+    const pane = container.querySelector('.preview-pane')!;
+
+    // Scroll for longer than the idle window: enhancement must stay off the
+    // scroll path, because a Mermaid render costs tens of milliseconds.
+    for (let step = 0; step < 8; step += 1) {
+      pane.dispatchEvent(new Event('scroll'));
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    expect(renderMock).not.toHaveBeenCalled();
+
+    await waitFor(() => expect(renderMock).toHaveBeenCalled(), { timeout: 5_000 });
+  });
+
+  it('initializes mermaid once for many diagrams', async () => {
+    const html = Array.from(
+      { length: 3 },
+      (_, index) => `<pre><code class="language-mermaid">graph TD; A${index}-->B${index};</code></pre>`
+    ).join('');
+    render(VirtualReader, {
+      props: { sections: [{ html, headings: 0 }], headings: [], enabled: true }
+    });
+
+    await waitFor(() => expect(renderMock).toHaveBeenCalledTimes(3), { timeout: 5_000 });
+    expect(initializeMock).toHaveBeenCalledTimes(1);
+  });
 });
